@@ -1,26 +1,39 @@
 # TaskFlow AI
 
-TaskFlow AI is an AI-powered project management SaaS application. This repository starts with independently configured frontend and backend applications; product features and the OpenAI integration will be added in later phases.
-
-## Repository layout
-
-```text
-frontend/   React, TypeScript, and Vite application
-backend/    FastAPI application and Python dependencies
-```
-
-### Initial files
-
-- `frontend/package.json` declares the React runtime and Vite/TypeScript commands. `index.html`, `src/main.tsx`, `src/App.tsx`, and `src/style.css` provide the minimal browser entry point and starter page. `vite.config.ts` enables React; the TypeScript config files define strict app and build-tool checking.
-- `backend/requirements.txt` lists the API server and planned development foundations (SQLAlchemy, Alembic, PostgreSQL driver, settings, and test tools). `app/main.py` defines the FastAPI app and health endpoint. `app/__init__.py` marks the Python package. `.env.example` documents the future local configuration location.
-- The root `.gitignore` excludes local secrets, dependency installs, build output, Python environments, and caches.
+TaskFlow AI is an AI-powered project management SaaS application. The repository now includes the initial application architecture and a complete first-party account and organization authentication flow. Project and task management features remain out of scope.
 
 ## Requirements
 
 - Node.js 20.19+ or 22.12+ and npm
 - Python 3.10+
+- Docker with the Compose plugin
 
-## Frontend
+## Local configuration
+
+Copy `backend/.env.example` to `backend/.env` and set a random `JWT_SECRET_KEY` of at least 32 characters, PostgreSQL credentials, and `DATABASE_URL`. Keep real credentials in ignored `.env` files. For local development, leave `COOKIE_SECURE=false`; set it to `true` behind HTTPS in a deployed environment.
+
+Copy `frontend/.env.example` to `frontend/.env.local` if the API is not at `http://localhost:8000/api/v1`.
+
+Start the local database and development mailbox from the repository root:
+
+```bash
+docker compose --env-file backend/.env up -d postgres mailpit
+```
+
+Mailpit’s local inbox UI is at `http://localhost:8025`. The backend sends reset instructions to this local SMTP adapter. It does not claim to send external email.
+
+## Run the applications
+
+```bash
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+alembic upgrade head
+uvicorn app.main:app --reload
+```
+
+In another terminal:
 
 ```bash
 cd frontend
@@ -28,20 +41,47 @@ npm install
 npm run dev
 ```
 
-Vite serves the app at `http://localhost:5173` by default.
+The frontend runs at `http://localhost:5173`; the API runs at `http://localhost:8000`. The API docs are at `/docs`.
 
-## Backend
+## Authentication API
+
+All routes are under `/api/v1`.
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| POST | `/auth/register` | Register a user and owner organization in one transaction |
+| POST | `/auth/login` | Sign in with email and password |
+| POST | `/auth/refresh` | Rotate the refresh cookie and return a new access token |
+| POST | `/auth/logout` | Revoke the current refresh token and clear auth cookies |
+| GET | `/auth/me` | Return the authenticated user and organizations |
+| POST | `/auth/password/change` | Change password after verifying the current password |
+| POST | `/auth/password/forgot` | Start a password reset through the configured dev mailbox |
+| POST | `/auth/password/reset` | Consume a one-time reset token and change password |
+| GET | `/organizations/{organization_id}` | Read an organization after membership verification |
+| GET | `/organizations/{organization_id}/members` | List members as an OWNER or ADMIN |
+
+Access tokens are short-lived bearer JWTs held only in frontend memory. Rotating refresh tokens are opaque, stored as SHA-256 hashes, and sent only in HttpOnly, SameSite cookies. Refresh and logout require a matching CSRF cookie/header and an allowed origin. Argon2 hashes protect passwords. Password reset tokens are single-use, expire after 30 minutes, and are stored only as hashes.
+
+## Tests and checks
 
 ```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.main:app --reload
+cd backend && pytest
+cd frontend && npm test && npm run build
+cd backend && alembic upgrade head && alembic check
 ```
 
-The API serves at `http://localhost:8000`; its health check is `GET /health` and the OpenAPI page is `/docs`.
+Backend integration tests use in-memory SQLite; the migrations and PostgreSQL driver are configured for local PostgreSQL. Frontend tests cover auth form validation, Redux auth state, protected routes, and logout.
 
-## Configuration
+## Database schema
 
-Copy `backend/.env.example` to `backend/.env` when adding local configuration. Never commit `.env` files or credentials. PostgreSQL and Docker configuration will be added when the application needs persistent storage.
+- `users`: normalized unique email, Argon2 password hash, account status, and access-token version.
+- `organizations`: owner reference and UTC creation time.
+- `organization_members`: user/organization composite key and `OWNER`, `ADMIN`, or `MEMBER` role.
+- `refresh_tokens`: token hash, rotation family, replacement link, expiration, and revocation time.
+- `password_reset_tokens`: token hash, expiration, and one-time-use time.
+
+User and organization membership dependencies verify membership on every organization request. Client-supplied organization IDs are not trusted on their own.
+
+## Security notes and limitations
+
+Configure HTTPS and `COOKIE_SECURE=true` outside local development. The email adapter is for local development through Mailpit; production email delivery, rate limiting, account verification, and expired-token cleanup are not implemented yet. Logout revokes refresh tokens immediately; already-issued access tokens remain valid until their short expiration unless the password is changed or reset.
