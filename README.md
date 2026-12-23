@@ -1,24 +1,39 @@
 # TaskFlow AI
 
-TaskFlow AI is an AI-powered project management SaaS application. This repository contains a React and TypeScript frontend and a versioned FastAPI backend. Product features and the OpenAI integration are intentionally out of scope for this phase.
-
-## Repository layout
-
-```text
-frontend/                 React, TypeScript, Vite, and Tailwind application
-backend/                  FastAPI application, SQLAlchemy setup, and Alembic migrations
-docker-compose.yml        Local PostgreSQL service
-```
-
-The frontend separates providers, routing, layout, and feature pages. The backend separates API endpoints, configuration, database setup, schemas, and tests. Repositories and services are reserved for future domain work; no empty abstraction layers are wired into the app.
+TaskFlow AI is an AI-powered project management SaaS application. The repository now includes the initial application architecture and a complete first-party account and organization authentication flow. Project and task management features remain out of scope.
 
 ## Requirements
 
 - Node.js 20.19+ or 22.12+ and npm
 - Python 3.10+
-- Docker with the Compose plugin, for local PostgreSQL
+- Docker with the Compose plugin
 
-## Frontend
+## Local configuration
+
+Copy `backend/.env.example` to `backend/.env` and set a random `JWT_SECRET_KEY` of at least 32 characters, PostgreSQL credentials, and `DATABASE_URL`. Keep real credentials in ignored `.env` files. For local development, leave `COOKIE_SECURE=false`; set it to `true` behind HTTPS in a deployed environment.
+
+Copy `frontend/.env.example` to `frontend/.env.local` if the API is not at `http://localhost:8000/api/v1`.
+
+Start the local database and development mailbox from the repository root:
+
+```bash
+docker compose --env-file backend/.env up -d postgres mailpit
+```
+
+Mailpit’s local inbox UI is at `http://localhost:8025`. The backend sends reset instructions to this local SMTP adapter. It does not claim to send external email.
+
+## Run the applications
+
+```bash
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+alembic upgrade head
+uvicorn app.main:app --reload
+```
+
+In another terminal:
 
 ```bash
 cd frontend
@@ -26,50 +41,47 @@ npm install
 npm run dev
 ```
 
-Vite serves the app at `http://localhost:5173`. `npm run build` runs strict TypeScript project checks and creates a production bundle.
+The frontend runs at `http://localhost:5173`; the API runs at `http://localhost:8000`. The API docs are at `/docs`.
 
-React Router owns the centralized routes. Redux Toolkit is configured for client state, and TanStack Query is configured for server state. Add actual slices and queries alongside future features.
+## Authentication API
 
-## Backend and database
+All routes are under `/api/v1`.
 
-Copy `backend/.env.example` to `backend/.env` and set `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `DATABASE_URL`. For example, set `DATABASE_URL` to `postgresql+psycopg://<your-user>:<your-password>@localhost:5432/<your-database>`. If port 5432 is already in use, set `POSTGRES_PORT=5433` and use port 5433 in `DATABASE_URL`. Keep real credential values in the ignored `.env` file.
+| Method | Route | Purpose |
+| --- | --- | --- |
+| POST | `/auth/register` | Register a user and owner organization in one transaction |
+| POST | `/auth/login` | Sign in with email and password |
+| POST | `/auth/refresh` | Rotate the refresh cookie and return a new access token |
+| POST | `/auth/logout` | Revoke the current refresh token and clear auth cookies |
+| GET | `/auth/me` | Return the authenticated user and organizations |
+| POST | `/auth/password/change` | Change password after verifying the current password |
+| POST | `/auth/password/forgot` | Start a password reset through the configured dev mailbox |
+| POST | `/auth/password/reset` | Consume a one-time reset token and change password |
+| GET | `/organizations/{organization_id}` | Read an organization after membership verification |
+| GET | `/organizations/{organization_id}/members` | List members as an OWNER or ADMIN |
 
-From the repository root, start PostgreSQL:
+Access tokens are short-lived bearer JWTs held only in frontend memory. Rotating refresh tokens are opaque, stored as SHA-256 hashes, and sent only in HttpOnly, SameSite cookies. Refresh and logout require a matching CSRF cookie/header and an allowed origin. Argon2 hashes protect passwords. Password reset tokens are single-use, expire after 30 minutes, and are stored only as hashes.
 
-```bash
-docker compose --env-file backend/.env up -d postgres
-```
-
-Then start the API:
-
-```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.main:app --reload
-```
-
-The API runs at `http://localhost:8000`. Its liveness endpoint is `GET /api/v1/health`; OpenAPI docs are at `/docs`.
-
-Run migrations against the configured PostgreSQL database with:
+## Tests and checks
 
 ```bash
-cd backend
-alembic upgrade head
+cd backend && pytest
+cd frontend && npm test && npm run build
+cd backend && alembic upgrade head && alembic check
 ```
 
-The first migration is an empty baseline because no application tables exist yet. New ORM models belong under `app/models`; Alembic reads `Base.metadata` for future revisions.
+Backend integration tests use in-memory SQLite; the migrations and PostgreSQL driver are configured for local PostgreSQL. Frontend tests cover auth form validation, Redux auth state, protected routes, and logout.
 
-## Tests
+## Database schema
 
-```bash
-cd backend
-pytest
-```
+- `users`: normalized unique email, Argon2 password hash, account status, and access-token version.
+- `organizations`: owner reference and UTC creation time.
+- `organization_members`: user/organization composite key and `OWNER`, `ADMIN`, or `MEMBER` role.
+- `refresh_tokens`: token hash, rotation family, replacement link, expiration, and revocation time.
+- `password_reset_tokens`: token hash, expiration, and one-time-use time.
 
-The tests check the versioned health route and exercise SQLAlchemy session creation with in-memory SQLite. PostgreSQL-specific connectivity and migrations require the local Compose service to be running.
+User and organization membership dependencies verify membership on every organization request. Client-supplied organization IDs are not trusted on their own.
 
-## Configuration and secrets
+## Security notes and limitations
 
-Pydantic Settings reads `backend/.env` and environment variables. Do not commit `.env` files, database credentials, or API keys. PostgreSQL data persists in the `taskflow_postgres_data` Docker volume.
+Configure HTTPS and `COOKIE_SECURE=true` outside local development. The email adapter is for local development through Mailpit; production email delivery, rate limiting, account verification, and expired-token cleanup are not implemented yet. Logout revokes refresh tokens immediately; already-issued access tokens remain valid until their short expiration unless the password is changed or reset.
