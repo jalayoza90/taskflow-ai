@@ -1,9 +1,10 @@
 from fastapi import FastAPI
 
-app = FastAPI(title="TaskFlow AI API", version="0.1.0")
+from app.api.v1.router import api_router
+from app.core.config import get_settings
+from app.core.exceptions import register_exception_handlers
 
-
-@app.get("/health", tags=["health"])
-def health_check() -> dict[str, str]:
-    """Report that the API process is running."""
-    return {"status": "ok"}
+settings = get_settings()
+app = FastAPI(title=settings.app_name, version=settings.app_version)
+register_exception_handlers(app)
+app.include_router(api_router, prefix="/api/v1")
